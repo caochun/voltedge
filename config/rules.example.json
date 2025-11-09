@@ -1,0 +1,50 @@
+{
+  "rules": [
+    {
+      "id": "rule_001",
+      "name": "温度过高告警",
+      "device_id": "transformer-001",
+      "sensor_id": "temperature",
+      "condition": "value > 85",
+      "enabled": true,
+      "priority": 10,
+      "action": {
+        "alert": {
+          "level": "warning",
+          "message": "温度超过85度"
+        }
+      }
+    },
+    {
+      "id": "rule_002",
+      "name": "温度严重过高告警",
+      "device_id": "transformer-001",
+      "sensor_id": "temperature",
+      "condition": "value > 100",
+      "enabled": true,
+      "priority": 20,
+      "action": {
+        "alert": {
+          "level": "critical",
+          "message": "温度严重过高，超过100度"
+        }
+      }
+    },
+    {
+      "id": "rule_003",
+      "name": "电压异常告警",
+      "device_id": "transformer-001",
+      "sensor_id": "voltage",
+      "condition": "value > 220 OR value < 200",
+      "enabled": true,
+      "priority": 15,
+      "action": {
+        "alert": {
+          "level": "warning",
+          "message": "电压异常，超出正常范围"
+        }
+      }
+    }
+  ]
+}
+
