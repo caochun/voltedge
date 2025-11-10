@@ -34,17 +34,17 @@ func (s *DataSink) run() {
 	for elem := range s.in {
 		sensorData, ok := elem.(*models.SensorData)
 		if !ok {
-			fmt.Printf("[STORAGE] [%s] Received non-sensor data, skipping\n", 
+			fmt.Printf("[STORAGE] [%s] Received non-sensor data, skipping\n",
 				time.Now().Format("2006-01-02 15:04:05"))
 			continue
 		}
-		
-		fmt.Printf("[STORAGE] [%s] Received sensor data: device=%s, sensor=%s, value=%.2f\n", 
+
+		fmt.Printf("[STORAGE] [%s] Received sensor data: device=%s, sensor=%s, value=%.2f\n",
 			time.Now().Format("2006-01-02 15:04:05"), sensorData.DeviceID, sensorData.SensorID, sensorData.Value)
-		
+
 		// 保存传感器数据（按设备+传感器存储）
 		s.storage.SaveSensorData(sensorData)
-		
+
 		// 更新设备状态（合并所有传感器的最新数据）
 		// 注意：这里每次只更新一个传感器，实际应该合并所有传感器数据
 		// 为了简化，这里每次更新一个传感器的最新值
@@ -99,11 +99,11 @@ func (s *EventSink) run() {
 		if !ok {
 			continue
 		}
-		
+
 		// 保存事件
 		s.storage.SaveEvent(event)
-		
-		fmt.Printf("[STORAGE] [%s] Event saved: id=%s, device=%s, rule=%s\n", 
+
+		fmt.Printf("[STORAGE] [%s] Event saved: id=%s, device=%s, rule=%s\n",
 			time.Now().Format("2006-01-02 15:04:05"), event.ID, event.DeviceID, event.RuleName)
 	}
 }
@@ -123,4 +123,3 @@ func (s *EventSink) Close() error {
 	close(s.in)
 	return nil
 }
-

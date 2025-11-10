@@ -27,7 +27,7 @@ func NewRuleFlow(engine *Engine) *RuleFlow {
 // Via 实现Flow接口
 func (f *RuleFlow) Via(flow streams.Flow) streams.Flow {
 	go f.run()
-	
+
 	// 将规则匹配的输出连接到下一个Flow的输入
 	go func() {
 		for elem := range f.out {
@@ -35,14 +35,14 @@ func (f *RuleFlow) Via(flow streams.Flow) streams.Flow {
 		}
 		close(flow.In())
 	}()
-	
+
 	return flow
 }
 
 // To 实现Flow接口
 func (f *RuleFlow) To(sink streams.Sink) {
 	go f.run()
-	
+
 	go func() {
 		for elem := range f.out {
 			sink.In() <- elem
@@ -64,29 +64,29 @@ func (f *RuleFlow) Out() <-chan interface{} {
 // run 运行规则匹配
 func (f *RuleFlow) run() {
 	defer close(f.out)
-	
+
 	for elem := range f.in {
 		sensorData, ok := elem.(*models.SensorData)
 		if !ok {
 			continue
 		}
-		
+
 		// 匹配规则
 		matchedRules := f.engine.MatchRules(sensorData)
-		
+
 		if len(matchedRules) > 0 {
-			fmt.Printf("[RULE] [%s] Rule matched: device=%s, sensor=%s, value=%.2f, matched_rules=%d\n", 
-				time.Now().Format("2006-01-02 15:04:05"), sensorData.DeviceID, sensorData.SensorID, 
+			fmt.Printf("[RULE] [%s] Rule matched: device=%s, sensor=%s, value=%.2f, matched_rules=%d\n",
+				time.Now().Format("2006-01-02 15:04:05"), sensorData.DeviceID, sensorData.SensorID,
 				sensorData.Value, len(matchedRules))
 		}
-		
-		// 为每个匹配的规则生成匹配结果
-		for _, rule := range matchedRules {
-			fmt.Printf("[RULE] [%s] Matched rule: id=%s, name=%s, condition=%s\n", 
-				time.Now().Format("2006-01-02 15:04:05"), rule.ID, rule.Name, rule.Condition)
+
+		for _, match := range matchedRules {
+			fmt.Printf("[RULE] [%s] Matched rule: id=%s, name=%s, condition=%s\n",
+				time.Now().Format("2006-01-02 15:04:05"), match.Rule.ID, match.Rule.Name, match.Rule.Condition)
 			result := &RuleMatchResult{
 				SensorData: sensorData,
-				Rule:       rule,
+				Rule:       match.Rule,
+				Metadata:   match.Metadata,
 			}
 			f.out <- result
 		}
@@ -97,5 +97,5 @@ func (f *RuleFlow) run() {
 type RuleMatchResult struct {
 	SensorData *models.SensorData
 	Rule       *models.Rule
+	Metadata   map[string]string
 }
-

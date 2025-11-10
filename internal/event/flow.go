@@ -29,7 +29,7 @@ func NewEventFlow() *EventFlow {
 func (f *EventFlow) Via(flow streams.Flow) streams.Flow {
 	// 启动事件生成goroutine
 	go f.run()
-	
+
 	// 将事件生成的输出连接到下一个Flow的输入
 	go func() {
 		for elem := range f.out {
@@ -37,14 +37,14 @@ func (f *EventFlow) Via(flow streams.Flow) streams.Flow {
 		}
 		close(flow.In())
 	}()
-	
+
 	return flow
 }
 
 // To 实现Flow接口
 func (f *EventFlow) To(sink streams.Sink) {
 	go f.run()
-	
+
 	go func() {
 		for elem := range f.out {
 			sink.In() <- elem
@@ -66,13 +66,13 @@ func (f *EventFlow) Out() <-chan interface{} {
 // run 运行事件生成
 func (f *EventFlow) run() {
 	defer close(f.out)
-	
+
 	for elem := range f.in {
 		matchResult, ok := elem.(*rule.RuleMatchResult)
 		if !ok {
 			continue
 		}
-		
+
 		// 生成事件
 		event := &models.Event{
 			ID:        uuid.New().String(),
@@ -86,26 +86,23 @@ func (f *EventFlow) run() {
 			Timestamp: time.Now(),
 			Metadata:  make(map[string]string),
 		}
-		
+
 		// 复制元数据
 		if matchResult.SensorData.Metadata != nil {
 			for k, v := range matchResult.SensorData.Metadata {
 				event.Metadata[k] = v
 			}
 		}
-		
-		// 添加规则配置的告警信息到元数据
-		if matchResult.Rule.Action.Alert.Level != "" {
-			event.Metadata["alert_level"] = matchResult.Rule.Action.Alert.Level
+		if matchResult.Metadata != nil {
+			for k, v := range matchResult.Metadata {
+				event.Metadata[k] = v
+			}
 		}
-		if matchResult.Rule.Action.Alert.Message != "" {
-			event.Metadata["alert_message"] = matchResult.Rule.Action.Alert.Message
-		}
-		
-		fmt.Printf("[EVENT] [%s] Event generated: id=%s, device=%s, sensor=%s, rule=%s, type=%s, value=%.2f\n", 
-			time.Now().Format("2006-01-02 15:04:05"), event.ID, event.DeviceID, event.SensorID, 
+
+		fmt.Printf("[EVENT] [%s] Event generated: id=%s, device=%s, sensor=%s, rule=%s, type=%s, value=%.2f\n",
+			time.Now().Format("2006-01-02 15:04:05"), event.ID, event.DeviceID, event.SensorID,
 			event.RuleName, event.EventType, event.Value)
-		
+
 		f.out <- event
 	}
 }

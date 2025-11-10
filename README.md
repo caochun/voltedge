@@ -1,166 +1,119 @@
 # Voltedge SCADA
 
-变压器SCADA系统，用于采集、处理和告警变压器传感器数据。
+Voltedge 是针对变压器的轻量级 SCADA 原型，负责接收现场采集单元上传的高频传感帧，完成拆帧、规则匹配与事件存储。系统采用 Go 构建，并以 `go-streams` 为核心实现流式处理。
 
-## 功能特性
+## 功能概览
+- **TCP 帧接入**：实现握手、扇区同步、CRC 校验等完整协议流程（详见 `docs/data_transfer_protocol.md`）。
+- **帧组装与解析**：通过 `FrameAssemblerFlow` 将 3 个 1040B 帧还原为 1 秒的 600 条传感器采样。
+- **规则引擎**：支持瞬时（instant）、持续（duration）、重复（count）三种规则类型，DSL 表达式在加载时编译为 Go 函数，运行时零开销匹配。
+- **事件生成**：规则命中后生成携带上下文的事件对象，并写入内存存储，可供后续可视化或告警模块使用。
+- **内存存储与日志**：保留最近传感器历史、事件记录，并在各个阶段输出结构化日志。
 
-- 支持HTTP和MQTT协议采集数据
-- 二进制数据解析
-- 基于DSL的规则引擎（YAML/JSON配置）
-- 实时事件处理和告警
-- 内存存储（开发阶段）
-- 预留通知接口（WebSocket、邮件、短信等）
-
-## 项目结构
-
+## 代码结构
 ```
 .
 ├── cmd/
-│   └── server/          # 主程序入口
+│   └── server/              # 服务入口，组装整个流式管道
 ├── internal/
-│   ├── adapter/         # 协议适配器（HTTP、MQTT）
-│   ├── parser/          # 数据解析器
-│   ├── rule/            # 规则引擎（DSL）
-│   ├── event/           # 事件处理
-│   ├── alert/           # 告警处理
-│   └── storage/         # 内存存储
+│   ├── adapter/             # TCPSource 等数据源
+│   ├── pipeline/            # FrameAssemblerFlow，负责拆帧出 SensorData
+│   ├── rule/                # 规则加载、编译、匹配
+│   ├── event/               # 事件生成
+│   └── storage/             # 内存存储（SensorData/Events）
 ├── pkg/
-│   └── models/          # 数据模型
-└── config/              # 配置文件示例
+│   └── models/              # 公共数据结构
+├── config/                  # 规则配置示例与默认规则
+└── docs/                    # 协议说明等文档
 ```
 
-## 快速开始
-
-### 1. 安装依赖
-
+## 快速启动
+### 1. 准备依赖
 ```bash
 go mod download
 ```
 
 ### 2. 配置规则
+编辑 `config/rules.yaml`，示例可参考 `config/rules.example.yaml`。
 
-编辑 `config/rules.yaml` 文件，定义你的规则。参考 `config/rules.example.yaml` 和 `config/rules.example.json`。
-
-### 3. 运行服务
-
-```bash
-go run cmd/server/main.go
-```
-
-### 4. 命令行参数
-
+### 3. 启动服务
 ```bash
 go run cmd/server/main.go \
-  -http-port=8080 \
-  -http-path=/api/v1/data \
-  -mqtt-broker=localhost \
-  -mqtt-port=1883 \
-  -mqtt-topic=scada/data \
-  -mqtt-client-id=scada-server \
+  -tcp-host=0.0.0.0 \
+  -tcp-port=4000 \
   -rules=config/rules.yaml
 ```
+服务启动后会监听指定 TCP 端口，等待采集单元问询并上传帧。
 
-## 数据格式
+### 4. 上传测试帧
+请参照 `docs/data_transfer_protocol.md` 构造 1040B 帧并通过 TCP 发送。例如可使用脚本按协议生成帧，再通过 `nc` 或自定义客户端发送。注意遵循问询/ACK 流程以保持扇区同步。
 
-### HTTP接口
+## 规则 DSL 与类型
+规则以 YAML 描述，`condition` 字段使用 DSL 表达式，当前支持：
+- 比较运算：`>`, `<`, `>=`, `<=`, `==`, `!=`
+- 逻辑运算：`AND`, `OR`, `NOT`
+- 括号用于调整优先级：`(value > 80) AND (value < 100)`
 
-**POST** `/api/v1/data`
-
-**请求格式（JSON）**：
-```json
-{
-  "device_id": "transformer-001",
-  "data": [二进制数据]
-}
-```
-
-**批量数据包**：
-```json
-{
-  "device_id": "transformer-001",
-  "packets": [
-    [二进制数据1],
-    [二进制数据2]
-  ]
-}
-```
-
-### MQTT接口
-
-**Topic**: `scada/data` (可配置)
-
-**消息格式**：与HTTP接口相同
-
-## 规则DSL
-
-规则使用YAML或JSON格式配置，支持以下DSL语法：
-
-### 基础比较运算符
-
-- `value > 85` - 大于
-- `value < 10` - 小于
-- `value >= 100` - 大于等于
-- `value <= 0` - 小于等于
-- `value == 50` - 等于
-- `value != 0` - 不等于
-
-### 逻辑运算符
-
-- `value > 80 AND value < 100` - 逻辑与
-- `value > 80 OR value < 10` - 逻辑或
-- `NOT value > 100` - 逻辑非
-- `(value > 80) AND (value < 100)` - 括号改变优先级
-
-### 规则配置示例
-
+示例：
 ```yaml
 rules:
-  - id: "rule_001"
-    name: "温度过高告警"
+  - id: "rule_temp_warning"
+    name: "温度瞬时过高事件"
+    type: "instant"
     device_id: "transformer-001"
-    sensor_id: "temperature"
+    sensor_id: "sensor_1"
     condition: "value > 85"
-    enabled: true
     priority: 10
-    action:
-      alert:
-        level: "warning"
-        message: "温度超过85度"
+    enabled: true
+
+  - id: "rule_temp_sustained"
+    name: "温度持续过高事件"
+    type: "duration"
+    duration: "30s"
+    device_id: "transformer-001"
+    sensor_id: "sensor_1"
+    condition: "value > 90"
+    priority: 15
+    enabled: true
+
+  - id: "rule_voltage_repeat"
+    name: "电压异常频繁事件"
+    type: "count"
+    threshold: 3
+    window: "5m"
+    device_id: "transformer-001"
+    sensor_id: "sensor_2"
+    condition: "value > 220 OR value < 200"
+    priority: 20
+    enabled: true
 ```
 
-## 架构说明
+### 规则类型说明
+| 类型       | 触发策略                                                                   |
+|------------|----------------------------------------------------------------------------|
+| `instant`  | 单次采样满足条件即触发。                                                   |
+| `duration` | 条件持续满足 `duration` 指定的时长后触发一次；条件恢复时重置计时与状态。 |
+| `count`    | 在 `window` 时间窗内命中次数达到 `threshold` 时触发，再次触发前需降到阈值以下。 |
 
-系统采用流式处理架构，基于 `go-streams` 库构建：
+匹配成功后，规则匹配模块会输出 `RuleMatchResult`，其中 `Metadata` 包含 `match_type`、持续时长或命中次数等上下文，`EventFlow` 会将其写入事件的 metadata 中。
 
+## 数据处理管道
 ```
-数据采集 (HTTP/MQTT)
-    ↓
-数据解析 (二进制 → 结构化)
-    ↓
-规则匹配 (DSL规则引擎)
-    ↓
-事件生成
-    ↓
-告警生成
-    ↓
-告警存储 + 通知（预留接口）
+TCPSource ──→ FrameAssemblerFlow ──→ RuleFlow ──→ EventFlow ──→ EventSink
+                    │                             │
+                    └─────────────→ DataSink ─────┘
 ```
+1. **TCPSource**：负责问询/响应、接收 1040B 帧，校验 CRC 并返回扇区 ACK。
+2. **FrameAssemblerFlow**：合并 3 帧的 1024B 载荷，生成 1 秒内的 600 条 `SensorData`。
+3. **RuleFlow**：调用规则引擎判定是否命中，维护持续/计数状态。
+4. **EventFlow**：生成带有规则上下文的事件对象。
+5. **EventSink / DataSink**：分别存储事件与传感器历史，并更新设备在线状态。
 
-## 开发说明
-
-- **数据存储**：当前使用内存存储，后续可扩展为数据库
-- **通知接口**：预留 `Notifier` 接口，可扩展WebSocket、邮件、短信等
-- **规则热更新**：当前不支持，需要重启服务
-- **Dashboard**：暂未实现，后续可添加
-
-## 性能优化
-
-- 支持批量数据处理
-- 规则预编译，零开销执行
-- 异步存储和通知
-- 内存对象池（可扩展）
+## 开发提示
+- 规则 DSL 在 `internal/rule/compiler.go` 内编译为 Go 闭包，确保 runtime 性能。
+- `internal/rule/engine_test.go` 提供三类规则的参考单元测试，可据此扩展。
+- 目前仅提供内存存储，生产部署可在 `internal/storage` 替换为数据库实现。
+- 若需添加新的规则类型或聚合逻辑，可在 `Engine.evaluateRule` 中扩展并补充状态管理。
 
 ## License
-
 MIT
 

@@ -25,20 +25,33 @@ type SamplingFrame struct {
 	Payload    [payloadSize]byte
 }
 
-// ParseSamplingFrame 从原始字节流解析采样帧。
+// ParseSamplingFrame 从原始字节流解析采样帧，并验证CRC。
 func ParseSamplingFrame(raw []byte) (*SamplingFrame, error) {
+	frame, ok, err := DecodeSamplingFrame(raw)
+	if err != nil {
+		return nil, err
+	}
+	if !ok {
+		recalculated := crc16.Sum(frame.Payload[:], frame.SectorID, frame.DeviceCode)
+		return nil, fmt.Errorf("crc mismatch: expect 0x%04X, got 0x%04X", frame.CRC, recalculated)
+	}
+	return frame, nil
+}
+
+// DecodeSamplingFrame 解析采样帧并返回CRC是否通过。
+func DecodeSamplingFrame(raw []byte) (*SamplingFrame, bool, error) {
 	if len(raw) != SamplingFrameSize {
-		return nil, fmt.Errorf("invalid frame size: expect %d, got %d", SamplingFrameSize, len(raw))
+		return nil, false, fmt.Errorf("invalid frame size: expect %d, got %d", SamplingFrameSize, len(raw))
 	}
 
 	header := binary.BigEndian.Uint32(raw[:4])
 	if header != frameHeaderValue {
-		return nil, errors.New("invalid frame header")
+		return nil, false, errors.New("invalid frame header")
 	}
 
 	tail := binary.BigEndian.Uint32(raw[len(raw)-4:])
 	if tail != frameTailValue {
-		return nil, errors.New("invalid frame tail")
+		return nil, false, errors.New("invalid frame tail")
 	}
 
 	var frame SamplingFrame
@@ -49,9 +62,5 @@ func ParseSamplingFrame(raw []byte) (*SamplingFrame, error) {
 	frame.CRC = binary.BigEndian.Uint16(raw[4+payloadSize+6 : 4+payloadSize+8])
 
 	calculated := crc16.Sum(frame.Payload[:], frame.SectorID, frame.DeviceCode)
-	if calculated != frame.CRC {
-		return nil, fmt.Errorf("crc mismatch: expect 0x%04X, got 0x%04X", frame.CRC, calculated)
-	}
-
-	return &frame, nil
+	return &frame, calculated == frame.CRC, nil
 }

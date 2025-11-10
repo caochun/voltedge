@@ -45,6 +45,9 @@ func TestFrameAssemblerFlow_ReconstructsSamples(t *testing.T) {
 			index := i*sensorCount + sensorIdx
 			data := outputs[index]
 
+			t.Logf("sample=%03d sensor=%s value=%.3f timestamp=%s",
+				i, data.SensorID, data.Value, data.Timestamp.Format(time.RFC3339))
+
 			if data.DeviceID != "device-0001" {
 				t.Fatalf("unexpected device id: %s", data.DeviceID)
 			}

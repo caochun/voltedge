@@ -10,7 +10,6 @@ import (
 
 	"github.com/reugn/go-streams/flow"
 	"github.com/voltedge/scada/internal/adapter"
-	"github.com/voltedge/scada/internal/alert"
 	"github.com/voltedge/scada/internal/event"
 	"github.com/voltedge/scada/internal/pipeline"
 	"github.com/voltedge/scada/internal/rule"
@@ -51,9 +50,6 @@ func main() {
 	// 创建事件生成Flow
 	eventFlow := event.NewEventFlow()
 
-	// 创建告警生成Flow
-	alertFlow := alert.NewAlertFlow()
-
 	// 创建数据存储Sink
 	dataSink := storage.NewDataSink(memStorage)
 	dataSink.Start()
@@ -62,13 +58,9 @@ func main() {
 	eventSink := storage.NewEventSink(memStorage)
 	eventSink.Start()
 
-	// 创建告警Sink（预留通知接口）
-	alertSink := alert.NewAlertSink(memStorage, nil) // nil表示暂时不实现通知
-	alertSink.Start()
-
 	// 构建处理管道
 	// 使用 FanOut 将解析后的数据分流到两个流：
-	// 1. 规则处理流：规则匹配 -> 事件生成 -> 告警生成 -> 告警存储
+	// 1. 规则处理流：规则匹配 -> 事件生成 -> 事件存储
 	// 2. 数据存储流：直接存储传感器数据
 
 	frameAssemblerFlow.Start()
@@ -77,11 +69,8 @@ func main() {
 	// 第一个流：规则匹配 -> 事件生成
 	ruleMatchedFlow := fanOutFlows[0].Via(ruleFlow).Via(eventFlow)
 
-	// 事件流分流：事件生成 -> 告警生成 -> 告警存储 和 事件存储
-	eventFanOutFlows := flow.FanOut(ruleMatchedFlow, 2)
-	eventFanOutFlows[0].Via(alertFlow).To(alertSink)
-	// 使用 DoStream 将事件流连接到事件存储（非阻塞）
-	flow.DoStream(eventFanOutFlows[1], eventSink)
+	// 事件流分流：事件生成 -> 事件存储
+	flow.DoStream(ruleMatchedFlow, eventSink)
 
 	// 第二个流：数据存储（使用 DoStream 非阻塞）
 	flow.DoStream(fanOutFlows[1], dataSink)

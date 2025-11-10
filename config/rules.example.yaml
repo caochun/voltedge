@@ -1,12 +1,12 @@
-# 规则配置示例
-# 支持YAML和JSON格式
+# 规则配置示例（YAML格式）
 
 rules:
-  # 示例1：简单阈值规则
-  - id: "rule_001"
-    name: "温度过高告警"
+  # 示例1：瞬时规则（单次触发）
+  - id: "rule_instant_example"
+    name: "温度瞬时过高事件"
+    type: "instant"
     device_id: "transformer-001"
-    sensor_id: "temperature"
+    sensor_id: "sensor_1"
     condition: "value > 85"
     enabled: true
     priority: 10
@@ -15,35 +15,41 @@ rules:
         level: "warning"
         message: "温度超过85度"
 
-  # 示例2：严重告警
-  - id: "rule_002"
-    name: "温度严重过高告警"
+  # 示例2：持续规则（持续时间满足后触发一次）
+  - id: "rule_duration_example"
+    name: "温度持续过高事件"
+    type: "duration"
+    duration: "30s"
     device_id: "transformer-001"
-    sensor_id: "temperature"
-    condition: "value > 100"
-    enabled: true
-    priority: 20
-    action:
-      alert:
-        level: "critical"
-        message: "温度严重过高，超过100度"
-
-  # 示例3：逻辑运算（OR）
-  - id: "rule_003"
-    name: "电压异常告警"
-    device_id: "transformer-001"
-    sensor_id: "voltage"
-    condition: "value > 220 OR value < 200"
+    sensor_id: "sensor_1"
+    condition: "value > 90"
     enabled: true
     priority: 15
     action:
       alert:
         level: "warning"
-        message: "电压异常，超出正常范围"
+        message: "温度持续超过90度达30秒"
 
-  # 示例4：逻辑运算（AND）
-  - id: "rule_004"
-    name: "温度和振动同时异常"
+  # 示例3：重复规则（一定次数内达到阈值后触发）
+  - id: "rule_count_example"
+    name: "电压异常频繁事件"
+    type: "count"
+    threshold: 3
+    window: "5m"
+    device_id: "transformer-001"
+    sensor_id: "sensor_2"
+    condition: "value > 220 OR value < 200"
+    enabled: true
+    priority: 20
+    action:
+      alert:
+        level: "warning"
+        message: "5分钟内电压异常超过3次"
+
+  # 示例4：禁用规则
+  - id: "rule_disabled_example"
+    name: "自定义禁用规则"
+    type: "instant"
     device_id: "transformer-001"
     condition: "value > 80 AND value < 10"
     enabled: false
@@ -51,36 +57,11 @@ rules:
     action:
       alert:
         level: "info"
-        message: "综合异常检测"
-
-  # 示例5：NOT运算
-  - id: "rule_005"
-    name: "温度正常"
-    device_id: "transformer-001"
-    sensor_id: "temperature"
-    condition: "NOT value > 100"
-    enabled: true
-    priority: 1
-    action:
-      alert:
-        level: "info"
-        message: "温度正常"
+        message: "自定义规则示例"
 
 # DSL条件表达式说明：
 # - 支持比较运算符：>, <, >=, <=, ==, !=
 # - 支持逻辑运算符：AND, OR, NOT
 # - 支持括号：() 用于改变优先级
 # - 使用 value 表示传感器数值
-# 
-# 示例：
-#   value > 85
-#   value < 10
-#   value >= 100
-#   value <= 0
-#   value == 50
-#   value != 0
-#   value > 80 AND value < 100
-#   value > 80 OR value < 10
-#   NOT value > 100
-#   (value > 80) AND (value < 100)
 

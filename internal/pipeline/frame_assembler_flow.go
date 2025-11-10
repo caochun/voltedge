@@ -17,6 +17,7 @@ const (
 	framePayloadSize = 1024
 	framePerSecond   = 3
 	sensorCount      = 6
+	bufferTTL        = 3 * time.Second
 )
 
 // FrameAssemblerFlow 将连续的采样帧组装为 SensorData。
@@ -30,9 +31,10 @@ type FrameAssemblerFlow struct {
 }
 
 type deviceBuffer struct {
-	bytes      []byte
-	frameCount int
-	lastSector uint32
+	bytes       []byte
+	frameCount  int
+	lastSector  uint32
+	lastArrival time.Time
 }
 
 // NewFrameAssemblerFlow 创建帧组装流。
@@ -101,16 +103,33 @@ func (f *FrameAssemblerFlow) run() {
 		}
 
 		deviceID := fmt.Sprintf("device-%04X", frame.DeviceCode)
+		now := time.Now()
 		buf := f.ensureBuffer(deviceID)
 
-		buf.bytes = append(buf.bytes, frame.Payload[:]...)
-		buf.frameCount++
-		buf.lastSector = frame.SectorID
+		if buf.frameCount > 0 && now.Sub(buf.lastArrival) > bufferTTL {
+			fmt.Printf("[ASSEMBLER] buffer expired: device=%s stale=%v\n", deviceID, now.Sub(buf.lastArrival))
+			buf.reset()
+		}
+
+		if buf.frameCount == 0 {
+			buf.reset()
+		} else {
+			expected := buf.lastSector + 1
+			if frame.SectorID == 0 && buf.lastSector != 0 {
+				fmt.Printf("[ASSEMBLER] device restart detected: device=%s lastSector=%d\n", deviceID, buf.lastSector)
+				buf.reset()
+			} else if frame.SectorID != expected {
+				fmt.Printf("[ASSEMBLER] sector gap detected: device=%s received=%d expected=%d\n",
+					deviceID, frame.SectorID, expected)
+				buf.reset()
+			}
+		}
+
+		buf.appendFrame(frame.Payload[:], frame.SectorID, now)
 
 		if buf.frameCount == framePerSecond {
 			f.processBuffer(deviceID, buf)
-			buf.bytes = buf.bytes[:0]
-			buf.frameCount = 0
+			buf.reset()
 		}
 	}
 }
@@ -130,8 +149,7 @@ func (f *FrameAssemblerFlow) ensureBuffer(deviceID string) *deviceBuffer {
 func (f *FrameAssemblerFlow) processBuffer(deviceID string, buf *deviceBuffer) {
 	if len(buf.bytes) < framePayloadSize*framePerSecond {
 		// 数据不足三帧，直接丢弃
-		buf.bytes = buf.bytes[:0]
-		buf.frameCount = 0
+		fmt.Printf("[ASSEMBLER] insufficient data, drop buffer: device=%s length=%d\n", deviceID, len(buf.bytes))
 		return
 	}
 
@@ -212,4 +230,18 @@ func binaryBigEndianUint32(b []byte) uint32 {
 		value = (value << 8) | uint32(v)
 	}
 	return value
+}
+
+func (b *deviceBuffer) reset() {
+	b.bytes = b.bytes[:0]
+	b.frameCount = 0
+	b.lastSector = 0
+	b.lastArrival = time.Time{}
+}
+
+func (b *deviceBuffer) appendFrame(payload []byte, sector uint32, now time.Time) {
+	b.bytes = append(b.bytes, payload...)
+	b.frameCount++
+	b.lastSector = sector
+	b.lastArrival = now
 }

@@ -2,7 +2,7 @@
 
 ## 整体架构
 
-本系统采用**流式处理架构**，基于 `go-streams` 库构建，实现了从数据采集到告警生成的完整处理管道。
+本系统采用**流式处理架构**，基于 `go-streams` 库构建，实现了从数据采集到事件生成的完整处理管道。
 
 ### 核心设计理念
 
@@ -16,14 +16,11 @@
 ```
 voltedge/
 ├── cmd/                    # 可执行程序
-│   ├── server/            # SCADA服务器主程序
-│   └── test-client/       # 测试客户端
+│   └── server/            # SCADA服务器主程序
 ├── internal/              # 内部实现（不对外暴露）
-│   ├── adapter/          # 协议适配器（HTTP、MQTT）
-│   ├── parser/           # 数据解析器
+│   ├── adapter/          # 协议适配器（TCP）
 │   ├── rule/             # 规则引擎（DSL编译和执行）
 │   ├── event/            # 事件处理
-│   ├── alert/            # 告警处理
 │   └── storage/          # 内存存储
 ├── pkg/                   # 公共包（可被外部使用）
 │   └── models/           # 数据模型定义
@@ -51,19 +48,22 @@ type SensorData struct {
 #### Rule - 规则定义
 ```go
 type Rule struct {
-    ID          string           // 规则ID
-    Name        string           // 规则名称
-    DeviceID    string           // 设备ID
-    SensorID    string           // 传感器ID（可选）
-    Condition   string           // DSL条件表达式
-    Action      RuleAction       // 规则动作（告警配置）
-    Enabled     bool             // 是否启用
-    Priority    int              // 优先级
-    Compiled    CompiledRule     // 编译后的规则（运行时使用）
+    ID        string           // 规则ID
+    Name      string           // 规则名称
+    DeviceID  string           // 设备ID
+    SensorID  string           // 传感器ID（可选）
+    Condition string           // DSL条件表达式
+    Type      string           // 规则类型：instant/duration/count
+    Duration  string           // 持续规则阈值，例如 "30s"
+    Threshold int              // 计数规则阈值
+    Window    string           // 计数规则窗口，例如 "5m"
+    Enabled   bool             // 是否启用
+    Priority  int              // 优先级
+    Compiled  CompiledRule     // 编译后的规则（运行时使用）
 }
 ```
-- **用途**：定义规则配置和编译后的执行函数
-- **编译**：DSL表达式在加载时编译为Go函数，零开销执行
+- **用途**：定义规则配置，支持瞬时、持续和重复三类匹配方式
+- **编译**：DSL 表达式在加载时编译为 Go 函数，运行时零开销执行
 
 #### Event - 事件
 ```go
@@ -81,136 +81,31 @@ type Event struct {
 ```
 - **用途**：记录规则匹配成功的事件
 
-#### Alert - 告警
-```go
-type Alert struct {
-    ID          string     // 告警ID
-    DeviceID    string     // 设备ID
-    SensorID    string     // 传感器ID
-    EventID     string     // 关联的事件ID
-    RuleID      string     // 规则ID
-    Level       string     // 告警级别（info/warning/critical）
-    Message     string     // 告警消息
-    Status      string     // 状态（active/resolved）
-    CreatedAt   time.Time  // 创建时间
-    ResolvedAt  *time.Time // 恢复时间（可选）
-}
-```
-- **用途**：表示生成的告警记录
-
 ### 2. 协议适配器 (internal/adapter/)
 
-#### HTTPSource - HTTP数据源
+#### TCPSource - TCP数据源
 ```go
-type HTTPSource struct {
-    port       int
-    path       string
-    out        chan interface{}  // 输出通道
-    httpServer *http.Server
+type TCPSource struct {
+    addr        string
+    out         chan interface{}
+    listener    net.Listener
+    sectorState *sectorState
+    readTimeout time.Duration
 }
 ```
 
 **工作流程**：
-1. 启动HTTP服务器监听指定端口和路径
-2. 接收POST请求，解析请求体
-3. 支持两种格式：
-   - **JSON格式**：`{"device_id": "...", "data": [...]}`
-   - **Base64编码的二进制**：`{"device_id": "...", "data": "base64..."}`
-4. 将解析后的数据包装为 `RawDataPacket` 发送到输出通道
-
-**关键方法**：
-- `Via(flow)`：连接到下一个Flow
-- `handleData()`：处理HTTP请求
-- `handleBinaryData()`：处理二进制数据
-
-#### MQTTSource - MQTT数据源
-```go
-type MQTTSource struct {
-    broker     string
-    port       int
-    clientID   string
-    topic      string
-    client     mqtt.Client
-    out        chan interface{}
-}
-```
-
-**工作流程**：
-1. 连接到MQTT broker
-2. 订阅指定topic
-3. 接收消息并解析
-4. 将数据包装为 `RawDataPacket` 发送到输出通道
+1. 监听指定地址端口，等待设备连接
+2. 按协议接收 1040B 帧，并解析 `SamplingFrame`
+3. 校验帧头、帧尾、CRC，维护设备扇区同步
+4. 对合法帧立即返回 `扇区号+1` 的确认
+5. 将解析后的帧发送到下游 `FrameAssemblerFlow`
 
 **容错处理**：
-- MQTT连接失败不会导致服务器崩溃
-- 支持自动重连
+- 帧超时、CRC 失败、扇区乱序都会被记录并返回期望扇区
+- 支持设备重启（扇区号归零）与重复帧的去重处理
 
-### 3. 数据解析器 (internal/parser/)
-
-#### SmartParser - 智能解析器
-```go
-type SmartParser struct {
-    binaryParser *BinaryParser
-    jsonParser   *JSONParser
-}
-```
-
-**工作流程**：
-1. 尝试解析为JSON格式
-2. 如果失败，尝试解析为二进制格式
-3. 自动识别数据格式并调用相应的解析器
-
-#### BinaryParser - 二进制解析器
-**数据格式**（示例实现）：
-```
-[Header(4字节)] [SensorCount(2字节)] [Sensor1] [Sensor2] ...
-Sensor格式: [SensorID(4字节)] [Value(8字节uint64)]
-```
-
-**解析过程**：
-1. 读取Header（4字节，可忽略）
-2. 读取传感器数量（2字节）
-3. 循环读取每个传感器数据：
-   - SensorID（4字节）→ 转换为 `sensor_N` 格式
-   - Value（8字节）→ 除以1000得到实际值
-4. 生成 `SensorData` 列表
-
-#### JSONParser - JSON解析器
-**数据格式**：
-```json
-{
-  "device_id": "transformer-001",
-  "data": [
-    {
-      "sensor_id": "sensor_1",
-      "value": 86.0,
-      "timestamp": "2024-01-01T00:00:00Z"
-    }
-  ]
-}
-```
-
-**解析过程**：
-1. 解析JSON数组或单个对象
-2. 提取 `sensor_id`、`value`、`timestamp`
-3. 生成 `SensorData` 列表
-
-#### ParserFlow - 解析器Flow
-```go
-type ParserFlow struct {
-    parser Parser
-    in     chan interface{}  // 输入通道（接收RawDataPacket）
-    out    chan interface{}  // 输出通道（发送SensorData）
-}
-```
-
-**工作流程**：
-1. 从输入通道接收 `RawDataPacket`
-2. 调用解析器的 `Parse()` 方法
-3. 将解析后的 `SensorData` 列表发送到输出通道
-4. 支持 `Via()` 和 `To()` 方法连接其他组件
-
-### 4. 规则引擎 (internal/rule/)
+### 3. 规则引擎 (internal/rule/)
 
 #### Engine - 规则引擎
 ```go
@@ -231,12 +126,11 @@ type Engine struct {
 1. 根据 `device_id` 查找设备规则
 2. 根据 `device_id:sensor_id` 查找传感器规则
 3. 合并规则并去重
-4. 遍历规则，检查：
-   - 规则是否启用
-   - 设备ID是否匹配
-   - 传感器ID是否匹配（如果规则指定了）
-   - 执行编译后的匹配函数
-5. 返回所有匹配的规则
+4. 执行编译后的匹配函数，得到条件是否满足
+5. 根据规则类型更新状态并判定是否触发：
+   - `instant`：条件成立即触发
+   - `duration`：记录首次满足时间，持续达到 `duration` 后触发一次，条件恢复时重置
+   - `count`：在 `window` 内累计满足次数，达到 `threshold` 时触发，再次触发前需让计数回落
 
 #### Compiler - 规则编译器
 ```go
@@ -273,7 +167,7 @@ type RuleFlow struct {
 3. 为每个匹配的规则生成 `RuleMatchResult`
 4. 发送到输出通道
 
-### 5. 事件处理 (internal/event/)
+### 4. 事件处理 (internal/event/)
 
 #### EventFlow - 事件生成Flow
 ```go
@@ -290,49 +184,10 @@ type EventFlow struct {
    - 复制传感器数据信息
    - 复制规则信息
    - 确定事件类型（threshold/trend/combination）
-   - 添加规则配置的告警信息到元数据
+   - 将规则上下文写入元数据（持续时长、次数等）
 3. 发送到输出通道
 
-### 6. 告警处理 (internal/alert/)
-
-#### AlertFlow - 告警生成Flow
-```go
-type AlertFlow struct {
-    in  chan interface{}  // 输入通道（接收Event）
-    out chan interface{}  // 输出通道（发送Alert）
-}
-```
-
-**工作流程**：
-1. 从输入通道接收 `Event`
-2. 生成 `Alert` 对象：
-   - 生成唯一ID
-   - 从事件元数据中获取告警级别和消息
-   - 设置告警状态为 "active"
-3. 发送到输出通道
-
-#### AlertSink - 告警存储Sink
-```go
-type AlertSink struct {
-    storage      *storage.MemoryStorage
-    notifier     Notifier  // 通知接口（预留）
-    in           chan interface{}
-    activeAlerts sync.Map  // 活跃告警（用于去重）
-}
-```
-
-**工作流程**：
-1. 从输入通道接收 `Alert`
-2. 保存告警到存储
-3. 去重处理：相同设备相同规则的告警，如果已存在活跃告警则跳过
-4. 更新活跃告警列表
-5. 调用通知接口（如果实现）
-
-**去重策略**：
-- 使用 `device_id:rule_id` 作为key
-- 如果已存在相同状态的告警，则跳过
-
-### 7. 存储 (internal/storage/)
+### 5. 存储 (internal/storage/)
 
 #### MemoryStorage - 内存存储
 ```go
@@ -340,8 +195,6 @@ type MemoryStorage struct {
     deviceStatuses    map[string]*DeviceStatus
     sensorDataHistory map[string][]*SensorData  // key: device_id:sensor_id
     events            []*Event
-    alerts            map[string]*Alert
-    activeAlerts      map[string]*Alert
     maxHistorySize    int
 }
 ```
@@ -350,7 +203,6 @@ type MemoryStorage struct {
 - **设备状态**：按 `device_id` 索引，记录在线状态和最新数据
 - **传感器历史**：按 `device_id:sensor_id` 索引，保留最近N条数据
 - **事件记录**：按时间顺序存储
-- **告警记录**：按 `alert_id` 索引，同时维护活跃告警列表
 
 **线程安全**：
 - 使用 `sync.RWMutex` 保护所有读写操作
@@ -370,13 +222,13 @@ type MemoryStorage struct {
 ### 完整数据流
 
 ```
-HTTP/MQTT数据包
+TCP数据帧
     ↓
-[HTTP/MQTT Source]
+[TCP Source]
     ↓
-RawDataPacket
+SamplingFrame
     ↓
-[Parser Flow]
+[FrameAssembler Flow]
     ↓
 SensorData (多个)
     ↓
@@ -384,21 +236,15 @@ SensorData (多个)
     ↓
 [Event Flow] ──→ 生成事件 ──→ Event
     ↓
-[Alert Flow] ──→ 生成告警 ──→ Alert
-    ↓
-[Alert Sink] ──→ 存储告警
+[Event Sink] ──→ 存储事件
 ```
 
 ### 并行处理流
 
 ```
-Parser Flow
-    ├─→ [Rule Flow] ──→ [Event Flow] ──→ [Alert Flow] ──→ [Alert Sink]
+FrameAssembler Flow
+    ├─→ [Rule Flow] ──→ [Event Flow] ──→ [Event Sink]
     └─→ [Data Sink] (并行存储数据)
-    
-Event Flow
-    ├─→ [Alert Flow] ──→ [Alert Sink]
-    └─→ [Event Sink] (并行存储事件)
 ```
 
 ### 主程序流程 (cmd/server/main.go)
@@ -406,19 +252,17 @@ Event Flow
 ```go
 1. 解析命令行参数
 2. 创建内存存储
-3. 加载规则配置（YAML/JSON）
+3. 加载规则配置（YAML）
 4. 创建规则引擎并加载规则
 5. 创建处理管道：
-   - ParserFlow（解析器）
+   - FrameAssemblerFlow（帧组装）
    - RuleFlow（规则匹配）
    - EventFlow（事件生成）
-   - AlertFlow（告警生成）
-   - DataSink、EventSink、AlertSink（存储）
+   - DataSink、EventSink（存储）
 6. 构建处理管道：
-   - 主流程：Parser → Rule → Event → Alert → AlertSink
-   - 并行流程：Parser → DataSink（数据存储）
-   - 并行流程：Event → EventSink（事件存储）
-7. 创建HTTP/MQTT数据源并连接到Parser
+   - 主流程：FrameAssembler → Rule → Event → EventSink
+   - 并行流程：FrameAssembler → DataSink（数据存储）
+7. 创建TCP数据源并连接到帧组装流
 8. 启动服务器，等待中断信号
 ```
 
@@ -427,8 +271,8 @@ Event Flow
 ### 1. 流式处理模式（Pipeline Pattern）
 
 使用 `go-streams` 库实现流式处理：
-- **Source**：数据源（HTTP、MQTT）
-- **Flow**：处理单元（解析、规则匹配、事件生成、告警生成）
+- **Source**：数据源（TCP 帧）
+- **Flow**：处理单元（解析、规则匹配、事件生成）
 - **Sink**：数据终点（存储）
 
 **优势**：
@@ -456,7 +300,7 @@ Event Flow
 **规则匹配**：
 - 传感器数据作为事件
 - 规则引擎作为观察者
-- 匹配成功后触发事件和告警
+- 匹配成功后触发事件
 
 ## 性能优化
 
@@ -486,15 +330,11 @@ Event Flow
 - 实现 `Parser` 接口
 - 添加到 `SmartParser` 中
 
-### 2. 通知扩展
-- 实现 `Notifier` 接口
-- 支持WebSocket、邮件、短信等
-
-### 3. 存储扩展
+### 2. 存储扩展
 - 实现数据库存储接口
 - 替换内存存储
 
-### 4. 规则扩展
+### 3. 规则扩展
 - 扩展DSL语法（如趋势计算、时间窗口）
 - 添加新的表达式类型
 
@@ -506,22 +346,20 @@ Event Flow
 ```
 
 **日志模块**：
-- `[HTTP]`：HTTP数据接收
+- `[TCP]`：TCP帧接收
 - `[PARSER]`：数据解析
 - `[RULE]`：规则匹配
 - `[EVENT]`：事件生成
-- `[ALERT]`：告警生成
 - `[STORAGE]`：数据存储
 
 ## 总结
 
 本系统采用流式处理架构，实现了：
-1. **数据采集**：支持HTTP和MQTT协议
+1. **数据采集**：支持TCP帧协议
 2. **数据解析**：自动识别二进制和JSON格式
 3. **规则匹配**：DSL规则引擎，预编译执行
 4. **事件处理**：规则匹配后生成事件
-5. **告警生成**：事件转换为告警
-6. **数据存储**：内存存储（可扩展为数据库）
+5. **数据存储**：内存存储（可扩展为数据库）
 
 整个系统设计清晰，易于扩展和维护。
 
